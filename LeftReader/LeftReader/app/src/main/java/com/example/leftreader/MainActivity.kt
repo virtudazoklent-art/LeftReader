@@ -50,9 +50,9 @@ class MainActivity : Activity() {
     private val serif = setOf("Lora", "Arbutus Slab", "Domine")
 
     class Entry(val uri: String, var title: String, var author: String, var cover: String, var ch: Int, var frac: Double, var total: Int,
-                var read: Long = 0, var added: Long = 0)
+                var read: Long = 0, var added: Long = 0, var ver: Int = 2)
     class Parsed(val files: Map<String, ByteArray>, val spine: List<String>, val chapters: List<Pair<String, Int>>,
-                 val title: String, val author: String, val cover: ByteArray?)
+                 val title: String, val author: String, val cover: ByteArray?, val tocSpine: List<Int>)
 
     inner class MaxScroll(c: Context) : ScrollView(c) {
         override fun onMeasure(w: Int, h: Int) = super.onMeasure(w,
@@ -91,7 +91,7 @@ class MainActivity : Activity() {
 
     private var theme = 0; private var font = 0; private var bold = false; private var italic = false
     private var size = 19; private var lh = 16; private var pad = 16; private var ws = 0; private var ps = -1
-    private var sortMode = 0; private var sheetKind = ""
+    private var sortMode = 0; private var sheetKind = ""; private var fl = true; private var rx = false
 
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -104,7 +104,7 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences("s", MODE_PRIVATE)
         theme = prefs.getInt("theme", 0); font = prefs.getInt("font", 0)
         bold = prefs.getBoolean("bold", false); italic = prefs.getBoolean("italic", false)
-        size = prefs.getInt("size", 19); lh = prefs.getInt("lh", 16); pad = prefs.getInt("pad", 16); ws = prefs.getInt("ws", 0); ps = prefs.getInt("ps", -1); sortMode = prefs.getInt("sort", 0)
+        size = prefs.getInt("size", 19); lh = prefs.getInt("lh", 16); pad = prefs.getInt("pad", 16); ws = prefs.getInt("ws", 0); ps = prefs.getInt("ps", -1); sortMode = prefs.getInt("sort", 0); fl = prefs.getBoolean("fl", true); rx = prefs.getBoolean("rx", false)
         loadLib()
         root = FrameLayout(this)
         buildLibraryShell(); buildReader()
@@ -122,7 +122,7 @@ class MainActivity : Activity() {
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
                 lib.add(Entry(o.getString("uri"), o.optString("title"), o.optString("author"), o.optString("cover"),
-                    o.optInt("ch"), o.optDouble("frac", 0.0), o.optInt("total", 1), o.optLong("read"), o.optLong("added")))
+                    o.optInt("ch"), o.optDouble("frac", 0.0), o.optInt("total", 1), o.optLong("read"), o.optLong("added"), o.optInt("ver", 1)))
             }
         } catch (_: Exception) {}
     }
@@ -130,7 +130,7 @@ class MainActivity : Activity() {
     private fun saveLib() {
         val a = JSONArray()
         lib.forEach { a.put(JSONObject().put("uri", it.uri).put("title", it.title).put("author", it.author)
-            .put("cover", it.cover).put("ch", it.ch).put("frac", it.frac).put("total", it.total).put("read", it.read).put("added", it.added)) }
+            .put("cover", it.cover).put("ch", it.ch).put("frac", it.frac).put("total", it.total).put("read", it.read).put("added", it.added).put("ver", it.ver)) }
         prefs.edit().putString("lib", a.toString()).apply()
     }
 
@@ -174,6 +174,7 @@ class MainActivity : Activity() {
                 text = "Your shelf is empty.\nTap + to add EPUB files from your phone."
                 textSize = 16f; setTextColor(MUTED); gravity = Gravity.CENTER; setLineSpacing(0f, 1.3f); setPadding(p, dp(140), p, 0)
             })
+            buildTag()
             return
         }
         val w = resources.displayMetrics.widthPixels
@@ -185,8 +186,13 @@ class MainActivity : Activity() {
             rowBooks.forEachIndexed { i, e -> row.addView(card(e, cw), lp(cw, -2).apply { if (i > 0) leftMargin = gap }) }
             libContent.addView(row)
         }
+        buildTag()
         libContent.addView(View(this), lp(1, dp(110)))
     }
+
+    private fun buildTag() = libContent.addView(TextView(this).apply {
+        text = "Left Reader  ·  build 6"; textSize = 11f; setTextColor(MUTED); gravity = Gravity.CENTER; setPadding(0, dp(24), 0, 0)
+    })
 
     private fun card(e: Entry, cw: Int): View {
         val c = LinearLayout(this).apply {
@@ -417,9 +423,21 @@ class MainActivity : Activity() {
         if (cover == null) cover = manifest.values.firstOrNull { it.getAttribute("media-type").startsWith("image") && it.getAttribute("id").contains("cover", true) }?.getAttribute("href")
         val title = opf.getElementsByTagName("dc:title").item(0)?.textContent?.trim() ?: "Untitled"
         val author = opf.getElementsByTagName("dc:creator").item(0)?.textContent?.trim() ?: ""
+        // Like LNReader: every item in the book's reading order is a chapter, the table of contents only supplies names.
+        // A file with no TOC name is called "<previous name> (2)", "(3)"...; the very first one falls back to its file name.
+        val labels = HashMap<Int, String>(); tl.forEach { labels[it.second] = it.first }
+        var prevName = ""; var part = 2
+        val chs = sp.indices.map { k ->
+            var name = labels[k] ?: ""
+            if (name.isEmpty()) {
+                if (prevName.isEmpty()) name = sp[k].substringAfterLast('/').substringBeforeLast('.')
+                else { name = "$prevName ($part)"; part++ }
+            } else { prevName = name; part = 2 }
+            name to k
+        }
         val seen = HashSet<Int>()
-        val chs = tl.filter { seen.add(it.second) }.ifEmpty { sp.indices.map { "Section ${it + 1}" to it } }
-        return Parsed(m, sp, chs, title, author, cover?.let { m[res(dir, it)] })
+        val oldToc = tl.filter { seen.add(it.second) }.map { it.second }  // old table-of-contents order, for migrating saved positions
+        return Parsed(m, sp, chs, title, author, cover?.let { m[res(dir, it)] }, oldToc)
     }
 
     // ---------- reader UI ----------
@@ -537,6 +555,7 @@ class MainActivity : Activity() {
                 val p = parse(Uri.parse(e.uri))
                 runOnUiThread {
                     files = p.files; spine = p.spine; chapters = p.chapters; e.total = p.chapters.size.coerceAtLeast(1)
+                    if (e.ver < 2) { e.ch = p.tocSpine.getOrElse(e.ch) { 0 }; e.ver = 2 }
                     ch = e.ch.coerceIn(0, p.chapters.size - 1); pendingFrac = e.frac
                     e.read = System.currentTimeMillis(); saveLib()
                     loadChapter()
@@ -576,9 +595,22 @@ class MainActivity : Activity() {
         web.loadUrl("https://epub.local/" + sp.split('/').joinToString("/") { Uri.encode(it) })
     }
 
-    // Next / Prev jump straight to the next / previous chapter in the table-of-contents order
+    // Next / Prev follow the book's reading order, one file at a time, exactly like LNReader
     private fun next() { if (ch < chapters.size - 1) { ch++; pendingFrac = 0.0; loadChapter() } }
     private fun prev() { if (ch > 0) { ch--; pendingFrac = 0.0; loadChapter() } }
+
+    // Layout-carrying tags (never img/svg) whose margins, padding, floats and offsets are flattened by "Force left align"
+    private val flatTags = "p,div,span,section,article,aside,header,footer,main,nav,blockquote,center,figure,figcaption," +
+        "ul,ol,li,dl,dt,dd,table,h1,h2,h3,h4,h5,h6,i,em,b,strong,a,font,small,big,u,s,sub,sup,cite,q,pre,code,label,details,summary"
+
+    private val leftCss =
+        "body *{text-align:left !important;text-align-last:left !important;text-indent:0 !important}" +
+        "${flatTags}{margin-left:0 !important;padding-left:0 !important;float:none !important;left:auto !important;" +
+        "right:auto !important;transform:none !important;translate:none !important;" +
+        "justify-content:flex-start !important;justify-items:start !important;align-items:flex-start !important}" +
+        "ul,ol{list-style-position:inside !important}" +
+        "span:empty,i:empty,b:empty,em:empty,strong:empty,a:empty,font:empty,u:empty{display:none !important}" +
+        "::first-letter{margin-left:0 !important;padding-left:0 !important}"
 
     private fun css(): String {
         val t = themes[theme]
@@ -587,9 +619,9 @@ class MainActivity : Activity() {
         val it = if (italic) "font-style:italic !important;" else ""
         return "html,body{background:${t.bg} !important;margin:0 !important}" +
             "body{padding:48px ${pad}px 72px ${pad}px !important;box-sizing:border-box !important;max-width:100% !important}" +
-            "body,body *{text-align:left !important;text-indent:0 !important;color:${t.fg} !important;" +
+            "body,body *{color:${t.fg} !important;" +
             "line-height:${lh / 10.0} !important;word-spacing:${ws * 5 / 100.0}em !important;background-color:transparent !important;$fam$w$it}" +
-            "p,div,span,h1,h2,h3,h4,h5,h6,li{margin-left:0 !important;padding-left:0 !important}" +
+            (if (fl) leftCss else "") +
             "p,div,span,li,td,blockquote{font-size:${size}px !important}" +
             (if (ps >= 0) "p{margin-top:0 !important;margin-bottom:${ps / 10.0}em !important}" else "") +
             "::first-letter{float:none !important;font-size:inherit !important}" +
@@ -603,12 +635,46 @@ class MainActivity : Activity() {
           l.href='https://fonts.googleapis.com/css2?family=Lora&family=Nunito&family=Noto+Sans&family=Open+Sans&family=Arbutus+Slab&family=Domine&family=Lato&display=swap';document.head.appendChild(l);}
           var s=document.getElementById('rs');if(!s){s=document.createElement('style');s.id='rs';document.head.appendChild(s);}
           s.textContent=${JSONObject.quote(css())};
-          var RE=/^[\s\u00a0\u2000-\u200b\u3000]+/;
-          document.querySelectorAll('p,div,h1,h2,h3,h4,h5,h6,li,blockquote').forEach(function(e){
-            var w=document.createTreeWalker(e,4),n=w.nextNode();
-            while(n){var v=n.nodeValue.replace(RE,'');n.nodeValue=v;if(v.length)break;n=w.nextNode();}
-          });
-          document.querySelectorAll('[align]').forEach(function(e){e.removeAttribute('align');});
+          if(${rx}){
+            var BL=/^[\s\u00a0\u200b-\u200d\u2060\ufeff]*${'$'}/;
+            var END=/[\s\u00a0\u200b-\u200d\u2060\ufeff]+${'$'}/;
+            var BLK=/^(P|DIV|LI|BLOCKQUOTE|H[1-6]|UL|OL|TABLE|HR|FIGURE|SECTION|ARTICLE|PRE|DL)${'$'}/;
+            var sig=function(n,fwd){n=fwd?n.nextSibling:n.previousSibling;
+              while(n&&n.nodeType===3&&BL.test(n.nodeValue))n=fwd?n.nextSibling:n.previousSibling;return n;};
+            document.querySelectorAll('p,div').forEach(function(e){
+              if(BL.test(e.textContent)&&!e.querySelector('img,svg,hr,video,audio,canvas,table,object,iframe,math'))e.remove();
+            });
+            document.querySelectorAll('p,div,li,h1,h2,h3,h4,h5,h6,blockquote').forEach(function(e){
+              var w=document.createTreeWalker(e,4),last=null,n;
+              while((n=w.nextNode()))if(!BL.test(n.nodeValue))last=n;
+              if(last)last.nodeValue=last.nodeValue.replace(END,'');
+            });
+            for(var pass=0;pass<8;pass++){var chg=false;
+              document.querySelectorAll('br').forEach(function(b){
+                if(!b.parentNode)return;
+                var pv=sig(b,false),nx=sig(b,true);
+                var edge=BLK.test(b.parentNode.nodeName)&&(!pv||!nx);
+                var near=(pv&&pv.nodeType===1&&BLK.test(pv.nodeName))||(nx&&nx.nodeType===1&&BLK.test(nx.nodeName));
+                var pp=pv&&pv.nodeName==='BR'?sig(pv,false):null;
+                if(edge||near||(pp&&pp.nodeName==='BR')){b.remove();chg=true;}
+              });
+              if(!chg)break;}
+          }
+          if(${fl}){
+            var RE=/^[\s\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202f\u205f-\u2064\u2800\u3000\u3164\ufeff\uffa0]+/;
+            var lead=function(root){var w=document.createTreeWalker(root,4),n=w.nextNode();
+              while(n){var v=n.nodeValue.replace(RE,'');if(v!==n.nodeValue)n.nodeValue=v;if(v.length)return true;n=w.nextNode();}return false;};
+            document.querySelectorAll('p,div,h1,h2,h3,h4,h5,h6,li,blockquote,pre,td,th,dt,dd,figcaption,section,article,center,summary').forEach(function(e){lead(e);});
+            document.querySelectorAll('br').forEach(function(b){
+              var n=b.nextSibling;
+              while(n){
+                if(n.nodeType===3){var v=n.nodeValue.replace(RE,'');n.nodeValue=v;if(v.length)break;}
+                else if(n.nodeType===1){if(/^(BR|IMG|SVG|HR|TABLE)${'$'}/i.test(n.tagName))break;if(lead(n))break;}
+                n=n.nextSibling;
+              }
+            });
+            document.querySelectorAll('[align]').forEach(function(e){e.removeAttribute('align');});
+          }
         })();"""
         web.evaluateJavascript(js, null)
         val f = pendingFrac; pendingFrac = 0.0; val tok = loadToken
@@ -622,9 +688,19 @@ class MainActivity : Activity() {
         } else trackScroll = true
     }
 
+    // Reload the current chapter but come back to the same spot (needed when "Force left align" is switched off,
+    // because the script edits the page text and only a fresh load restores the original)
+    @Suppress("DEPRECATION")
+    private fun reloadKeepingPlace() {
+        if (chapters.isEmpty()) return
+        val h = (web.contentHeight * web.scale - web.height).coerceAtLeast(1f)
+        pendingFrac = (web.scrollY / h).toDouble().coerceIn(0.0, 1.0)
+        loadChapter()
+    }
+
     private fun changed() {
         prefs.edit().putInt("theme", theme).putInt("font", font).putBoolean("bold", bold).putBoolean("italic", italic)
-            .putInt("size", size).putInt("lh", lh).putInt("pad", pad).putInt("ws", ws).putInt("ps", ps).apply()
+            .putInt("size", size).putInt("lh", lh).putInt("pad", pad).putInt("ws", ws).putInt("ps", ps).putBoolean("fl", fl).putBoolean("rx", rx).apply()
         applyTheme(); inject()
     }
 
@@ -713,6 +789,11 @@ class MainActivity : Activity() {
         st.addView(toggle("Bold", bold, Typeface.BOLD) { bold = it; changed() }, lp(-2, -2).apply { rightMargin = dp(8) })
         st.addView(toggle("Italic", italic, Typeface.ITALIC) { italic = it; changed() })
         sheetBody.addView(st)
+        sheetBody.addView(heading("Alignment"))
+        val al = LinearLayout(this)
+        al.addView(toggle("Force left align", fl, Typeface.BOLD) { fl = it; changed(); reloadKeepingPlace() }, lp(-2, -2).apply { rightMargin = dp(8) })
+        al.addView(toggle("Remove extra spacing", rx, Typeface.BOLD) { rx = it; changed(); reloadKeepingPlace() })
+        sheetBody.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(al) })
         sheetBody.addView(heading("Layout"))
         seek("Font size", 12, 40, size, { "$it" }) { size = it }
         seek("Line height", 10, 30, lh, { "%.1f".format(it / 10.0) }) { lh = it }
