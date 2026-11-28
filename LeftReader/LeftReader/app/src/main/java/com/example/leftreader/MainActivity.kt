@@ -49,7 +49,8 @@ class MainActivity : Activity() {
     private val fontNames = listOf("Original", "Lora", "Nunito", "Noto Sans", "Open Sans", "Arbutus Slab", "Domine", "Lato")
     private val serif = setOf("Lora", "Arbutus Slab", "Domine")
 
-    class Entry(val uri: String, var title: String, var author: String, var cover: String, var ch: Int, var frac: Double, var total: Int)
+    class Entry(val uri: String, var title: String, var author: String, var cover: String, var ch: Int, var frac: Double, var total: Int,
+                var read: Long = 0, var added: Long = 0)
     class Parsed(val files: Map<String, ByteArray>, val spine: List<String>, val chapters: List<Pair<String, Int>>,
                  val title: String, val author: String, val cover: ByteArray?)
 
@@ -89,7 +90,8 @@ class MainActivity : Activity() {
     private var sheetOpen = false
 
     private var theme = 0; private var font = 0; private var bold = false; private var italic = false
-    private var size = 19; private var lh = 16; private var pad = 16; private var ws = 0
+    private var size = 19; private var lh = 16; private var pad = 16; private var ws = 0; private var ps = -1
+    private var sortMode = 0; private var sheetKind = ""
 
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -102,7 +104,7 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences("s", MODE_PRIVATE)
         theme = prefs.getInt("theme", 0); font = prefs.getInt("font", 0)
         bold = prefs.getBoolean("bold", false); italic = prefs.getBoolean("italic", false)
-        size = prefs.getInt("size", 19); lh = prefs.getInt("lh", 16); pad = prefs.getInt("pad", 16); ws = prefs.getInt("ws", 0)
+        size = prefs.getInt("size", 19); lh = prefs.getInt("lh", 16); pad = prefs.getInt("pad", 16); ws = prefs.getInt("ws", 0); ps = prefs.getInt("ps", -1); sortMode = prefs.getInt("sort", 0)
         loadLib()
         root = FrameLayout(this)
         buildLibraryShell(); buildReader()
@@ -120,7 +122,7 @@ class MainActivity : Activity() {
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
                 lib.add(Entry(o.getString("uri"), o.optString("title"), o.optString("author"), o.optString("cover"),
-                    o.optInt("ch"), o.optDouble("frac", 0.0), o.optInt("total", 1)))
+                    o.optInt("ch"), o.optDouble("frac", 0.0), o.optInt("total", 1), o.optLong("read"), o.optLong("added")))
             }
         } catch (_: Exception) {}
     }
@@ -128,7 +130,7 @@ class MainActivity : Activity() {
     private fun saveLib() {
         val a = JSONArray()
         lib.forEach { a.put(JSONObject().put("uri", it.uri).put("title", it.title).put("author", it.author)
-            .put("cover", it.cover).put("ch", it.ch).put("frac", it.frac).put("total", it.total)) }
+            .put("cover", it.cover).put("ch", it.ch).put("frac", it.frac).put("total", it.total).put("read", it.read).put("added", it.added)) }
         prefs.edit().putString("lib", a.toString()).apply()
     }
 
@@ -155,6 +157,18 @@ class MainActivity : Activity() {
             text = if (lib.isEmpty()) "" else "${lib.size} book${if (lib.size > 1) "s" else ""}  ·  tap ⋮ to rename or remove"
             textSize = 13f; setTextColor(MUTED); setPadding(p, dp(2), p, dp(6))
         })
+        if (lib.isNotEmpty()) {
+            val sr = LinearLayout(this).apply { setPadding(p, dp(4), p, dp(4)) }
+            listOf("Recently read", "A–Z", "Newly added").forEachIndexed { i, n ->
+                sr.addView(TextView(this).apply {
+                    text = n; textSize = 13f; setPadding(dp(14), dp(7), dp(14), dp(7))
+                    background = rounded(if (i == sortMode) ACC else Color.parseColor("#EFE9DE"), 16)
+                    setTextColor(if (i == sortMode) Color.WHITE else INK)
+                    setOnClickListener { sortMode = i; prefs.edit().putInt("sort", i).apply(); buildLibrary() }
+                }, lp(-2, -2).apply { rightMargin = dp(8) })
+            }
+            libContent.addView(sr)
+        }
         if (lib.isEmpty()) {
             libContent.addView(TextView(this).apply {
                 text = "Your shelf is empty.\nTap + to add EPUB files from your phone."
@@ -166,7 +180,7 @@ class MainActivity : Activity() {
         val cols = (w / dp(170)).coerceIn(2, 6)
         val gap = dp(14)
         val cw = (w - p * 2 - gap * (cols - 1)) / cols
-        lib.chunked(cols).forEach { rowBooks ->
+        sortedLib().chunked(cols).forEach { rowBooks ->
             val row = LinearLayout(this).apply { setPadding(p, gap, p, dp(6)) }
             rowBooks.forEachIndexed { i, e -> row.addView(card(e, cw), lp(cw, -2).apply { if (i > 0) leftMargin = gap }) }
             libContent.addView(row)
@@ -211,6 +225,12 @@ class MainActivity : Activity() {
             c.addView(TextView(this).apply { text = "$pct% read"; textSize = 11f; setTextColor(MUTED); setPadding(0, dp(3), 0, 0) })
         }
         return c
+    }
+
+    private fun sortedLib(): List<Entry> = when (sortMode) {
+        0 -> lib.sortedWith(compareByDescending<Entry> { it.read }.thenByDescending { it.added })
+        1 -> lib.sortedBy { it.title.lowercase() }
+        else -> lib.sortedByDescending { it.added }
     }
 
     private fun removeEntry(e: Entry) {
@@ -305,7 +325,7 @@ class MainActivity : Activity() {
                     var e = lib.firstOrNull { it.uri == s }
                     if (e == null) {
                         val p = parse(u)
-                        e = Entry(s, p.title, p.author, p.cover?.let { saveCover(it, s) } ?: "", 0, 0.0, p.chapters.size.coerceAtLeast(1))
+                        e = Entry(s, p.title, p.author, p.cover?.let { saveCover(it, s) } ?: "", 0, 0.0, p.chapters.size.coerceAtLeast(1), 0, System.currentTimeMillis())
                         added.add(e)
                     }
                     if (first == null) first = e
@@ -426,6 +446,7 @@ class MainActivity : Activity() {
         }
         val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapUp(e: MotionEvent): Boolean {
+                if (sheetOpen) { closeSheet(); return false }
                 if (e.x > web.width * 0.3 && e.x < web.width * 0.7) setBars(!barsOn)
                 return false
             }
@@ -453,8 +474,8 @@ class MainActivity : Activity() {
 
         bottomBar = LinearLayout(this).apply { elevation = dp(8).toFloat() }
         bottomBar.addView(btn("Prev") { prev() }, lp(0, dp(54), 1f))
-        bottomBar.addView(btn("Contents") { showToc() }, lp(0, dp(54), 1f))
-        bottomBar.addView(btn("Aa") { showSettings() }.apply { textSize = 18f }, lp(0, dp(54), 1f))
+        bottomBar.addView(btn("Contents") { if (sheetOpen && sheetKind == "toc") closeSheet() else showToc() }, lp(0, dp(54), 1f))
+        bottomBar.addView(btn("Aa") { if (sheetOpen && sheetKind == "set") closeSheet() else showSettings() }.apply { textSize = 18f }, lp(0, dp(54), 1f))
         bottomBar.addView(btn("Next") { next() }, lp(0, dp(54), 1f))
         readerRoot.addView(bottomBar, FrameLayout.LayoutParams(-1, dp(54), Gravity.BOTTOM).apply { setMargins(dp(10), 0, dp(10), dp(14)) })
 
@@ -517,7 +538,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     files = p.files; spine = p.spine; chapters = p.chapters; e.total = p.chapters.size.coerceAtLeast(1)
                     ch = e.ch.coerceIn(0, p.chapters.size - 1); pendingFrac = e.frac
-                    lib.remove(e); lib.add(0, e); saveLib()
+                    e.read = System.currentTimeMillis(); saveLib()
                     loadChapter()
                 }
             } catch (ex: Exception) {
@@ -532,7 +553,7 @@ class MainActivity : Activity() {
         if (!reading || chapters.isEmpty()) return
         handler.removeCallbacks(saver)
         val h = (web.contentHeight * web.scale - web.height).coerceAtLeast(1f)
-        e.ch = ch
+        e.ch = ch; e.read = System.currentTimeMillis()
         if (trackScroll) e.frac = (web.scrollY / h).toDouble().coerceIn(0.0, 1.0)
         saveLib()
     }
@@ -555,15 +576,9 @@ class MainActivity : Activity() {
         web.loadUrl("https://epub.local/" + sp.split('/').joinToString("/") { Uri.encode(it) })
     }
 
-    // Next / Prev follow the table-of-contents order, not the file order inside the EPUB
-    private fun next() {
-        if (web.canScrollVertically(1)) web.pageDown(false)
-        else if (ch < chapters.size - 1) { ch++; pendingFrac = 0.0; loadChapter() }
-    }
-    private fun prev() {
-        if (web.canScrollVertically(-1)) web.pageUp(false)
-        else if (ch > 0) { ch--; pendingFrac = 1.0; loadChapter() }
-    }
+    // Next / Prev jump straight to the next / previous chapter in the table-of-contents order
+    private fun next() { if (ch < chapters.size - 1) { ch++; pendingFrac = 0.0; loadChapter() } }
+    private fun prev() { if (ch > 0) { ch--; pendingFrac = 0.0; loadChapter() } }
 
     private fun css(): String {
         val t = themes[theme]
@@ -576,6 +591,7 @@ class MainActivity : Activity() {
             "line-height:${lh / 10.0} !important;word-spacing:${ws * 5 / 100.0}em !important;background-color:transparent !important;$fam$w$it}" +
             "p,div,span,h1,h2,h3,h4,h5,h6,li{margin-left:0 !important;padding-left:0 !important}" +
             "p,div,span,li,td,blockquote{font-size:${size}px !important}" +
+            (if (ps >= 0) "p{margin-top:0 !important;margin-bottom:${ps / 10.0}em !important}" else "") +
             "::first-letter{float:none !important;font-size:inherit !important}" +
             "img,svg{max-width:100% !important;height:auto !important}"
     }
@@ -608,7 +624,7 @@ class MainActivity : Activity() {
 
     private fun changed() {
         prefs.edit().putInt("theme", theme).putInt("font", font).putBoolean("bold", bold).putBoolean("italic", italic)
-            .putInt("size", size).putInt("lh", lh).putInt("pad", pad).putInt("ws", ws).apply()
+            .putInt("size", size).putInt("lh", lh).putInt("pad", pad).putInt("ws", ws).putInt("ps", ps).apply()
         applyTheme(); inject()
     }
 
@@ -629,7 +645,7 @@ class MainActivity : Activity() {
                 setOnClickListener { pendingFrac = 0.0; ch = n; closeSheet(); loadChapter() }
             })
         }
-        openSheet()
+        sheetKind = "toc"; openSheet()
     }
 
     private fun styleChip(v: TextView, on: Boolean) {
@@ -700,8 +716,9 @@ class MainActivity : Activity() {
         sheetBody.addView(heading("Layout"))
         seek("Font size", 12, 40, size, { "$it" }) { size = it }
         seek("Line height", 10, 30, lh, { "%.1f".format(it / 10.0) }) { lh = it }
-        seek("Word spacing", 0, 12, ws, { "%.2f em".format(it * 0.05) }) { ws = it }
+        seek("Paragraph spacing", -1, 30, ps, { if (it < 0) "Original" else "%.1f em".format(it / 10.0) }) { ps = it }
+        seek("Word spacing", -8, 12, ws, { "%.2f em".format(it * 0.05) }) { ws = it }
         seek("Side padding", 0, 80, pad, { "$it" }) { pad = it }
-        openSheet()
+        sheetKind = "set"; openSheet()
     }
 }
