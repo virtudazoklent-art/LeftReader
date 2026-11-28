@@ -191,7 +191,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildTag() = libContent.addView(TextView(this).apply {
-        text = "Left Reader  ·  build 6"; textSize = 11f; setTextColor(MUTED); gravity = Gravity.CENTER; setPadding(0, dp(24), 0, 0)
+        text = "Left Reader  ·  build 7"; textSize = 11f; setTextColor(MUTED); gravity = Gravity.CENTER; setPadding(0, dp(24), 0, 0)
     })
 
     private fun card(e: Entry, cw: Int): View {
@@ -446,6 +446,7 @@ class MainActivity : Activity() {
         web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.allowFileAccess = false
+        web.settings.setSupportZoom(false); web.isHorizontalScrollBarEnabled = false
         web.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
                 if (r.url.host != "epub.local") return null
@@ -603,6 +604,15 @@ class MainActivity : Activity() {
     private val flatTags = "p,div,span,section,article,aside,header,footer,main,nav,blockquote,center,figure,figcaption," +
         "ul,ol,li,dl,dt,dd,table,h1,h2,h3,h4,h5,h6,i,em,b,strong,a,font,small,big,u,s,sub,sup,cite,q,pre,code,label,details,summary"
 
+    // Always on: nothing may be wider than the screen, long unbreakable strings (e.g. pasted links) wrap instead of forcing a sideways swipe
+    private val fitCss =
+        "html{overflow-x:hidden !important}" +
+        "html,body{width:auto !important;max-width:100% !important;min-width:0 !important;overflow-x:hidden !important}" +
+        "body *{max-width:100% !important;min-width:0 !important;box-sizing:border-box !important;" +
+        "overflow-wrap:anywhere !important;word-break:break-word !important}" +
+        "pre{white-space:pre-wrap !important}" +
+        "table{width:auto !important}"
+
     private val leftCss =
         "body *{text-align:left !important;text-align-last:left !important;text-indent:0 !important}" +
         "${flatTags}{margin-left:0 !important;padding-left:0 !important;float:none !important;left:auto !important;" +
@@ -619,6 +629,7 @@ class MainActivity : Activity() {
         val it = if (italic) "font-style:italic !important;" else ""
         return "html,body{background:${t.bg} !important;margin:0 !important}" +
             "body{padding:48px ${pad}px 72px ${pad}px !important;box-sizing:border-box !important;max-width:100% !important}" +
+            fitCss +
             "body,body *{color:${t.fg} !important;" +
             "line-height:${lh / 10.0} !important;word-spacing:${ws * 5 / 100.0}em !important;background-color:transparent !important;$fam$w$it}" +
             (if (fl) leftCss else "") +
@@ -635,6 +646,11 @@ class MainActivity : Activity() {
           l.href='https://fonts.googleapis.com/css2?family=Lora&family=Nunito&family=Noto+Sans&family=Open+Sans&family=Arbutus+Slab&family=Domine&family=Lato&display=swap';document.head.appendChild(l);}
           var s=document.getElementById('rs');if(!s){s=document.createElement('style');s.id='rs';document.head.appendChild(s);}
           s.textContent=${JSONObject.quote(css())};
+          document.querySelectorAll('meta[name=viewport]').forEach(function(m){m.remove();});
+          var mv=document.createElement('meta');mv.name='viewport';mv.content='width=device-width,initial-scale=1';document.head.appendChild(mv);
+          document.querySelectorAll('body *').forEach(function(e){var ws=getComputedStyle(e).whiteSpace;
+            if(ws==='nowrap')e.style.setProperty('white-space','normal','important');
+            else if(ws==='pre')e.style.setProperty('white-space','pre-wrap','important');});
           if(${rx}){
             var BL=/^[\s\u00a0\u200b-\u200d\u2060\ufeff]*${'$'}/;
             var END=/[\s\u00a0\u200b-\u200d\u2060\ufeff]+${'$'}/;
